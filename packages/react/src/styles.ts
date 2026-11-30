@@ -123,7 +123,8 @@ export const HOST_CSS = `
 [data-socrate="toolbar"] [data-socrate-action="target"]{background:#2563eb;color:#fff}
 [data-socrate="toolbar"] [data-socrate-action="target"]:hover,[data-socrate="toolbar"] button[aria-pressed="true"]{background:#1d4ed8;color:#fff}
 [data-socrate="toolbar"] button[aria-pressed="true"]{padding:0;box-shadow:inset 0 0 0 2px rgb(255 255 255/.55)}
-[data-socrate="toolbar"] button[aria-pressed="true"] [data-label],[data-socrate="toolbar"][data-compact] [data-label]{display:none}
+[data-socrate="toolbar"] button[aria-pressed="true"] [data-label],[data-socrate="toolbar"][data-compact] [data-label],[data-socrate="toolbar"][data-folded] [data-label]{display:none}
+[data-socrate="toolbar"][data-folded]{transform:none}
 [data-socrate="toolbar"][data-compact] button:has([data-label]){padding:0}
 [data-socrate="toolbar"] [data-sep]{flex:none;width:1px;height:20px;margin:0 4px;background:#e4e4e7}
 [data-socrate] button:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
