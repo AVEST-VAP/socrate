@@ -3805,6 +3805,28 @@ test('liste ancrée à gauche : page et poignée inversées, pastilles et bulle 
   } finally { await ctx.context.close(); }
 });
 
+test('barre réduite dans le coin : « Commenter » et « Plus d’options » seuls, en bas à droite, gardée après rechargement', async () => {
+  const ctx = await browser.newContext(origins());
+  const page = await loginAs(ctx, 'Claire Morel, relectrice produit');
+  try {
+    await toolbarReady(page);
+    const full = (await toolbar(page).boundingBox())!;
+    await control(page, 'more').click();
+    await control(page, 'fold').click();
+    const folded = async () => (await toolbar(page).boundingBox())!;
+    assert.ok((await folded()).width < full.width / 2, 'barre réduite');
+    assert.equal(Math.round((await folded()).x + (await folded()).width), 1280 - 16, 'collée au coin droit');
+    assert.equal(await control(page, 'launcher').count(), 0, 'conversations masquées');
+    assert.equal(await control(page, 'target').count(), 1, '« Commenter » reste');
+    await page.reload();
+    await toolbarReady(page);
+    await control(page, 'more').click();
+    await control(page, 'fold').click();
+    await control(page, 'launcher').waitFor();
+    assert.equal(Math.round((await toolbar(page).boundingBox())!.width), Math.round(full.width), 'barre entière retrouvée');
+  } finally { await ctx.context.close(); }
+});
+
 test('consigne @agent : étiquette, filtre « Pour mon agent » de la vue de traitement, annulée par une réponse humaine', async () => {
   const ctx = await browser.newContext(origins());
   try {

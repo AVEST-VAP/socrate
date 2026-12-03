@@ -30,8 +30,11 @@ const BUBBLE_STYLE = { position: 'fixed', border: '1px solid #e4e4e7', borderRad
 /** Largeur et bord choisis pour la liste, seules préférences gardées pour la session de l'onglet ; aucun texte de brouillon. */
 const WIDTH_KEY = 'socrate-largeur-liste';
 const SIDE_KEY = 'socrate-cote-liste';
+/** Barre réduite à « Commenter » et « Plus d’options », dans le coin : elle ne couvre plus le centre bas de l'application. */
+const FOLD_KEY = 'socrate-barre-reduite';
 const storedWidth = () => { try { return Number(sessionStorage.getItem(WIDTH_KEY)) || LIST_DEFAULT; } catch { return LIST_DEFAULT; } };
 const storedSide = (): ListSide => { try { return sideOf(sessionStorage.getItem(SIDE_KEY)); } catch { return 'right'; } };
+const storedFolded = () => { try { return sessionStorage.getItem(FOLD_KEY) === '1'; } catch { return false; } };
 const HIDDEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' } as const;
 const INACTIVE: CaptureStatus = { kind: 'inactive', reason: null };
 const noSubscription = () => () => {};
@@ -130,6 +133,7 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
   const [side, setSide] = useState(storedSide);
   const [resizing, setResizing] = useState(false);
   const [pinsHidden, setPinsHidden] = useState(false);
+  const [folded, setFolded] = useState(storedFolded);
   const [bubble, setBubble] = useState<Bubble | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [menu, setMenu] = useState<ContextMenu | null>(null);
@@ -645,6 +649,13 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
     try { sessionStorage.setItem(SIDE_KEY, next); } catch { /* stockage indisponible : le bord reste en mémoire */ }
   };
 
+  const fold = () => {
+    setMoreOpen(false);
+    setFolded(!folded);
+    try { sessionStorage.setItem(FOLD_KEY, folded ? '' : '1'); } catch { /* stockage indisponible : la taille reste en mémoire */ }
+    focusControl('more');
+  };
+
   /** « Tout fermer » : liste, bulle et menus fermés, partage arrêté ; la toolbar reste. Un envoi en cours ou incertain garde son image et sa clé pour être repris. */
   const closeAll = () => {
     const p = targeted.view.phase;
@@ -857,6 +868,7 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
       else if (action === 'resize') { if (event.type === 'pointerdown') startResize(event as PointerEvent, control); }
       else if (action === 'side') switchSide();
       else if (action === 'pins') { setMoreOpen(false); setPinsHidden((h) => !h); }
+      else if (action === 'fold') fold();
       else if (action === 'stop') { setMoreOpen(false); captureRef.current?.deactivate(); }
       else if (action === 'correct-selection') { const s = currentSelection(); if (s) void startCorrection(s.range.cloneRange(), s.frame); }
       else if (action === 'correct' && menu?.kind === 'correction') void startCorrection(menu.range, menu.frame);
@@ -984,13 +996,15 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
   return (
     <MentionClient.Provider value={client}>
       <Tip doc={document} />
-      <div ref={toolbarRef} data-socrate="toolbar" role="toolbar" aria-label="Socrate" aria-keyshortcuts="Alt+Shift+S" data-compact={room < 720 || undefined} data-narrow={room < 520 || undefined} style={{ left: center, maxWidth: room - 16, visibility: triage ? 'hidden' : undefined }}>
+      <div ref={toolbarRef} data-socrate="toolbar" role="toolbar" aria-label="Socrate" aria-keyshortcuts="Alt+Shift+S" data-compact={room < 720 || undefined} data-narrow={room < 520 || undefined} data-folded={folded || undefined}
+        style={{ ...(folded ? { right: innerWidth - inset - room + 16 } : { left: center }), maxWidth: room - 16, visibility: triage ? 'hidden' : undefined }}>
         <button type="button" data-socrate-action="target" data-capture={captureStatus.kind === 'inactive' ? `inactive:${captureStatus.reason ?? ''}` : captureStatus.kind} aria-pressed={selecting}
           aria-label={selecting ? 'Annuler le ciblage' : 'Commenter un élément'} aria-keyshortcuts={shortcut ? 'C' : undefined} data-socrate-tip={targetTip}>
           {ICON.comment}<span data-label>Commenter</span>
         </button>
         {selecting && <span data-hint>Cliquez un élément · Échap</span>}
-        {draftHidden && <button type="button" data-socrate-action="draft" data-socrate-tip="Reprendre le brouillon non envoyé">Brouillon</button>}
+        {!folded && draftHidden && <button type="button" data-socrate-action="draft" data-socrate-tip="Reprendre le brouillon non envoyé">Brouillon</button>}
+        {!folded && <>
         <span data-sep aria-hidden="true" />
         <button type="button" data-socrate="launcher" data-socrate-action="launcher" aria-expanded={listOpen} aria-controls="socrate-frame" aria-label={`Conversations (${openCount} ouvertes${mineCount ? `, ${mineCount} pour vous` : ''})`} data-socrate-tip={mineCount ? `Conversations · ${mineCount} pour vous` : 'Conversations'}>
           {ICON.list}{openCount > 0 && <span data-count data-mine={mineCount > 0 || undefined} aria-hidden="true">{openCount}</span>}
@@ -1000,9 +1014,12 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
             {ICON.inbox}<span data-label>Mes retours</span>{replied > 0 && <span data-count aria-hidden="true">{replied}</span>}
           </button>
         )}
+        </>}
         <button type="button" data-socrate-action="more" aria-expanded={moreOpen} aria-haspopup="menu" aria-label="Plus d’options" data-socrate-tip="Plus d’options">{ICON.more}</button>
+        {!folded && <>
         <span data-sep aria-hidden="true" />
         <button type="button" data-socrate-action="close" aria-label="Tout fermer et arrêter le partage" data-socrate-tip="Tout fermer et arrêter le partage">{ICON.close}</button>
+        </>}
         {moreOpen && (
           <div ref={moreRef} data-socrate="menu" role="menu" aria-label="Options Socrate" style={{ position: 'absolute', right: 0, bottom: 56 }}>
             <button type="button" role="menuitem" data-socrate-action="general">Commentaire général</button>
@@ -1011,6 +1028,7 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
             </button>
             <button type="button" role="menuitem" data-socrate-action="pins">{pinsHidden ? 'Afficher les pastilles' : 'Masquer les pastilles'}</button>
             <button type="button" role="menuitemcheckbox" aria-checked={shortcut} data-socrate-action="shortcut">Raccourci C pour commenter</button>
+            <button type="button" role="menuitem" data-socrate-action="fold">{folded ? 'Agrandir la barre' : 'Réduire la barre dans le coin'}</button>
             {wide && <button type="button" role="menuitem" data-socrate-action="side">{side === 'left' ? 'Ancrer la liste à droite' : 'Ancrer la liste à gauche'}</button>}
             <button type="button" role="menuitem" data-socrate-action="agents">Connecter un agent</button>
             {sharing && <button type="button" role="menuitem" data-socrate-action="stop">Arrêter le partage</button>}
