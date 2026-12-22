@@ -30,6 +30,8 @@ export function Tip({ doc }: { doc: Document }) {
     const ownerOf = (t: EventTarget | null) => (t as Element | null)?.closest?.('[data-socrate-tip]') ?? null;
     const onOver = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
+      // Bouton enfoncé : geste en cours, le déclencheur peut se déplacer avec la barre.
+      if (e.buttons) return void clear();
       if ((e.target as Element | null)?.closest?.('[data-socrate="tip"]')) {
         overTip = true;
         win.clearTimeout(timer);
@@ -60,12 +62,16 @@ export function Tip({ doc }: { doc: Document }) {
     };
     // Premier Échap consommé quand une infobulle est affichée : il ne ferme ni un menu, ni la bulle, ni une modal de l'hôte.
     const onKey = (e: KeyboardEvent) => {
+      // Les flèches déplacent la barre ou la poignée de largeur : l'infobulle resterait à l'ancienne place.
+      if (e.key.startsWith('Arrow')) clear();
       if (e.key !== 'Escape' || !clear()) return;
       e.preventDefault();
       e.stopImmediatePropagation();
     };
     win.addEventListener('pointerover', onOver, true);
     win.addEventListener('pointerdown', clear, true);
+    // L'appui sur un contrôle Socrate est arrêté avant cet écouteur : la prise du pointeur annonce le glissement de la barre ou de la poignée de largeur.
+    doc.addEventListener('gotpointercapture', clear, true);
     win.addEventListener('scroll', clear, true);
     win.addEventListener('keydown', onKey, true);
     doc.addEventListener('focusin', onFocus, true);
@@ -74,6 +80,7 @@ export function Tip({ doc }: { doc: Document }) {
       win.clearTimeout(timer);
       win.removeEventListener('pointerover', onOver, true);
       win.removeEventListener('pointerdown', clear, true);
+      doc.removeEventListener('gotpointercapture', clear, true);
       win.removeEventListener('scroll', clear, true);
       win.removeEventListener('keydown', onKey, true);
       doc.removeEventListener('focusin', onFocus, true);

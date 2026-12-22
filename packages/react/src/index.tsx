@@ -36,8 +36,8 @@ export function SocrateReview(props: SocrateReviewProps) {
       const control = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-socrate-action], [data-socrate="marker"]') : null;
       if (!control) return;
       e.stopImmediatePropagation();
-      // La poignée de largeur démarre son geste à l'appui ; les autres contrôles agissent au clic.
-      if (e.type === 'pointerdown' && control.dataset.socrateAction === 'resize') actions.current?.('resize', control, e);
+      // La poignée de largeur et le déplacement de la barre démarrent à l'appui ; tout le reste agit au clic.
+      if (e.type === 'pointerdown') actions.current?.('press', control, e);
       if (e.type !== 'click') e.preventDefault();
       else if (control.dataset.socrate === 'marker') control.dispatchEvent(new Event('socrate-marker'));
       else actions.current?.(control.dataset.socrateAction!, control, e);

@@ -2643,7 +2643,7 @@ test('toolbar avec brouillon masqué : contrôles sans chevauchement et menu dan
         return { room, left: r.left, right: r.right, buttons };
       });
       const actions = g.buttons.map((b) => b.action);
-      assert.deepEqual(actions.filter((a) => a !== 'own'), ['target', 'draft', 'launcher', 'more', 'close'], `${width} : brouillon présent, « Mes retours » selon les fils de la personne`);
+      assert.deepEqual(actions.filter((a) => a !== 'own'), ['target', 'draft', 'launcher', 'more', ...(width >= 520 && width < 600 ? ['fold'] : []), 'close'], `${width} : brouillon présent, « Mes retours » selon les fils de la personne`);
       assert.ok(g.left >= 0 && g.right <= g.room + 0.5, `${width} : toolbar dans la place laissée ${JSON.stringify(g)}`);
       g.buttons.forEach((b, i) => {
         assert.ok(b.width > 0 && !b.rogne && b.left >= g.left && b.right <= g.right + 0.5, `${width} : ${b.action} entier dans la toolbar ${JSON.stringify(g)}`);
@@ -3805,25 +3805,256 @@ test('liste ancrée à gauche : page et poignée inversées, pastilles et bulle 
   } finally { await ctx.context.close(); }
 });
 
+type BarBox = { x: number; y: number; width: number; height: number };
+const barBox = async (page: Page): Promise<BarBox> => (await toolbar(page).boundingBox())!;
+/** Barre à sa largeur définitive : « Mes retours » et le compte n'arrivent qu'avec les fils. */
+async function barSettled(page: Page) {
+  await toolbarReady(page);
+  for (let before = -1, same = 0; same < 4; await page.waitForTimeout(200)) {
+    const { width } = await barBox(page);
+    same = width === before ? same + 1 : 0;
+    before = width;
+  }
+}
+const inView = (b: BarBox, width: number, height: number) => b.x >= 0 && b.y >= 0 && b.x + b.width <= width && b.y + b.height <= height;
+/** Glisse la barre depuis le centre d'un de ses contrôles, à la souris. */
+async function dragBar(page: Page, from: string, dx: number, dy: number) {
+  const c = (await toolbar(page).locator(`[data-socrate-action="${from}"]`).boundingBox())!;
+  await page.mouse.move(c.x + c.width / 2, c.y + c.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(c.x + c.width / 2 + dx, c.y + c.height / 2 + dy, { steps: 8 });
+  await page.mouse.up();
+  await painted(page);
+}
+/** Dernier déplacement rendu : React le planifie après l'événement. */
+const painted = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+const close = (a: number, b: number, message: string) => assert.ok(Math.abs(a - b) <= 1.5, `${message} : ${a} au lieu de ${b}`);
+
 test('barre réduite dans le coin : « Commenter » et « Plus d’options » seuls, en bas à droite, gardée après rechargement', async () => {
   const ctx = await browser.newContext(origins());
   const page = await loginAs(ctx, 'Claire Morel, relectrice produit');
   try {
-    await toolbarReady(page);
-    const full = (await toolbar(page).boundingBox())!;
-    await control(page, 'more').click();
+    await barSettled(page);
+    const full = await barBox(page);
     await control(page, 'fold').click();
-    const folded = async () => (await toolbar(page).boundingBox())!;
-    assert.ok((await folded()).width < full.width / 2, 'barre réduite');
-    assert.equal(Math.round((await folded()).x + (await folded()).width), 1280 - 16, 'collée au coin droit');
+    const folded = await barBox(page);
+    assert.ok(folded.width < full.width / 2, 'barre réduite');
+    close(folded.x + folded.width, 1280 - 16, 'collée au coin droit');
     assert.equal(await control(page, 'launcher').count(), 0, 'conversations masquées');
     assert.equal(await control(page, 'target').count(), 1, '« Commenter » reste');
     await page.reload();
-    await toolbarReady(page);
-    await control(page, 'more').click();
+    await barSettled(page);
     await control(page, 'fold').click();
     await control(page, 'launcher').waitFor();
-    assert.equal(Math.round((await toolbar(page).boundingBox())!.width), Math.round(full.width), 'barre entière retrouvée');
+    close((await barBox(page)).width, full.width, 'barre entière retrouvée');
+    // Écran étroit : l'entrée est dans le menu, qui tient dans la fenêtre.
+    await page.setViewportSize({ width: 375, height: 720 });
+    await control(page, 'fold').waitFor({ state: 'detached' });
+    await control(page, 'more').click();
+    await control(page, 'fold').click();
+    await control(page, 'launcher').waitFor({ state: 'detached' });
+  } finally { await ctx.context.close(); }
+});
+
+test('barre déplacée : à la souris depuis un bouton sans l’activer, au clavier, bornée à la fenêtre et à côté de la liste, menu du bon côté, gardée puis remise à sa place', async () => {
+  const ctx = await browser.newContext(origins());
+  const page = await loginAs(ctx, 'Claire Morel, relectrice produit');
+  try {
+    await barSettled(page);
+    const home = await barBox(page);
+    // Glisser depuis un bouton : la barre suit le pointeur, le bouton ne s'active pas.
+    await dragBar(page, 'launcher', -200, -300);
+    const moved = await barBox(page);
+    close(moved.x, home.x - 200, 'suit le pointeur en largeur');
+    close(moved.y, home.y - 300, 'suit le pointeur en hauteur');
+    assert.equal(await page.locator('#socrate-frame').isVisible(), false, 'glisser n’ouvre pas la liste');
+    // Glissement tenu plus longtemps que le délai de l'infobulle : elle n'apparaît pas en route, à une place déjà quittée.
+    const g = (await control(page, 'launcher').boundingBox())!;
+    await page.mouse.move(g.x + 8, g.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(g.x + 48, g.y + 8, { steps: 4 });
+    await page.waitForTimeout(600);
+    assert.equal(await page.locator('[data-socrate="tip"]').count(), 0, 'pas d’infobulle pendant le glissement');
+    await page.mouse.move(g.x + 8, g.y + 8, { steps: 4 });
+    await page.mouse.up();
+    // Cliquer avec un tremblement de 2 px active le bouton et ne déplace rien.
+    await dragBar(page, 'launcher', 2, 0);
+    await page.locator('#socrate-frame').waitFor();
+    const beside = await barBox(page);
+    assert.ok(beside.x + beside.width <= 1280 - 380, `à côté de la liste ouverte ${JSON.stringify(beside)}`);
+    await dragBar(page, 'launcher', 0, 0);
+    await page.locator('#socrate-frame').waitFor({ state: 'hidden' });
+    assert.deepEqual(await barBox(page), moved, 'cliquer ne déplace pas la barre');
+    // Après un glissement depuis un bouton, ce bouton répond encore au clavier.
+    await dragBar(page, 'more', 10, 0);
+    await control(page, 'more').focus();
+    await page.keyboard.press('Enter');
+    const menu = page.getByRole('menu', { name: 'Options Socrate' });
+    await menu.waitFor();
+    await page.keyboard.press('Enter');
+    await menu.waitFor({ state: 'detached' });
+
+    // Coin haut gauche, bien au-delà du bord : bornée, menu dessous et entier.
+    await dragBar(page, 'grip', -3000, -3000);
+    let b = await barBox(page);
+    close(b.x, 16, 'bord gauche');
+    close(b.y, 16, 'bord haut');
+    await control(page, 'more').click();
+    const m = (await menu.boundingBox())!;
+    assert.ok(m.y >= b.y + b.height && inView(m, 1280, 720), `menu sous la barre ${JSON.stringify(m)}`);
+    await shot(page, 'barre-haut-gauche');
+    await page.setViewportSize({ width: 1280, height: 260 });
+    await page.waitForFunction(() => { const r = document.querySelector('[data-socrate="menu"]')!.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }, null, { timeout: 5_000 });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await control(page, 'more').click();
+
+    // Message sous la barre haute, jamais dessus ni hors de la fenêtre.
+    ctx.setFaults((r) => r.method === 'GET' && path(r).endsWith('/threads') ? { kind: 'respond', status: 503, body: { code: 'not_ready', message: 'Relecture indisponible simulée.', retryable: true, requestId: 'barre-message' } } : { kind: 'pass' });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const note = page.getByTestId('socrate-note');
+    await note.waitFor();
+    const n = (await note.boundingBox())!;
+    assert.ok(n.y >= b.y + b.height && inView(n, 1280, 720), `message sous la barre ${JSON.stringify(n)}`);
+    ctx.setFaults(null);
+
+    // Clavier : flèches depuis la poignée ; son infobulle ne reste pas à l'ancienne place.
+    await page.keyboard.press('Tab');
+    await control(page, 'grip').focus();
+    await page.locator('[data-socrate="tip"]').waitFor();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.locator('[data-socrate="tip"]').count(), 0, 'infobulle retirée au déplacement');
+    await page.keyboard.press('Shift+ArrowDown');
+    b = await barBox(page);
+    close(b.x, 32, 'flèche droite');
+    close(b.y, 80, 'Maj + flèche bas');
+    for (let i = 0; i < 25; i++) await page.keyboard.press('Shift+ArrowRight');
+    for (let i = 0; i < 15; i++) await page.keyboard.press('Shift+ArrowDown');
+    b = await barBox(page);
+    close(b.x + b.width, 1264, 'bord droit');
+    close(b.y + b.height, 704, 'bord bas');
+
+    // Fenêtre réduite, réduction de la barre et rechargement : toujours dans l'écran, au même bord.
+    await page.setViewportSize({ width: 700, height: 400 });
+    b = await barBox(page);
+    assert.ok(inView(b, 700, 400), JSON.stringify(b));
+    close(b.x + b.width, 684, 'bord droit suivi');
+    await control(page, 'fold').click();
+    b = await barBox(page);
+    close(b.x + b.width, 684, 'réduite au même bord');
+    await dragBar(page, 'target', -3000, -100);
+    // Le partage est demandé après le chargement de la capture : on lui laisse le temps d'arriver.
+    await page.waitForTimeout(1_000);
+    assert.equal(await control(page, 'target').getAttribute('data-capture'), 'inactive:', 'glisser ne lance pas le ciblage');
+    const kept = await barBox(page);
+    close(kept.x, 16, 'barre réduite déplacée');
+    await page.reload();
+    await barSettled(page);
+    assert.deepEqual(await barBox(page), kept, 'place retrouvée après rechargement');
+
+    // Remise à sa place.
+    await control(page, 'fold').click();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await control(page, 'more').click();
+    await control(page, 'home').click();
+    assert.deepEqual(await barBox(page), home, 'place d’origine');
+    await control(page, 'more').click();
+    assert.equal(await control(page, 'home').count(), 0, 'rien à remettre en place');
+  } finally { await ctx.context.close(); }
+});
+
+test('barre déplacée au doigt, et ramenée en bas quand la liste couvre un écran étroit', async () => {
+  const ctx = await browser.newContext(origins());
+  const page = await loginAs(ctx, 'Claire Morel, relectrice produit');
+  try {
+    await page.setViewportSize({ width: 375, height: 720 });
+    await barSettled(page);
+    const cdp = await ctx.context.newCDPSession(page);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    // Pointeur grossier : barre plus haute, mesurée après l'émulation.
+    await page.waitForFunction(() => matchMedia('(pointer:coarse)').matches);
+    const home = await barBox(page);
+    const c = (await control(page, 'launcher').boundingBox())!;
+    const at = (dy: number) => [{ x: c.x + c.width / 2, y: c.y + c.height / 2 + dy }];
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) });
+    for (let i = 1; i <= 8; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(-50 * i) });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await painted(page);
+    const moved = await barBox(page);
+    close(moved.y, home.y - 400, 'suit le doigt');
+    await control(page, 'more').click();
+    const entries = await page.locator('[data-socrate="menu"] > button').evaluateAll((els) => els.map((el) => ({ action: (el as HTMLElement).dataset.socrateAction, over: el.scrollHeight - el.clientHeight })));
+    assert.ok(entries.every((e) => e.over <= 0), `entrées du menu entières au doigt ${JSON.stringify(entries)}`);
+    await control(page, 'more').click();
+    assert.equal(await page.locator('#socrate-frame').isVisible(), false, 'glisser au doigt n’ouvre pas la liste');
+    await control(page, 'launcher').click();
+    await page.locator('#socrate-frame').waitFor();
+    close((await barBox(page)).y, home.y, 'dans la bande réservée par la liste');
+    await control(page, 'launcher').click();
+    close((await barBox(page)).y, moved.y, 'retour à la place choisie');
+  } finally { await ctx.context.close(); }
+});
+
+test('barre masquée : repère au bord, gardé après rechargement, ramenée par le repère, par Alt+Maj+S et par le raccourci C jusqu’à l’image', async () => {
+  const ctx = await browser.newContext(origins());
+  const page = await loginAs(ctx, 'Claire Morel, relectrice produit');
+  const tab = page.getByRole('button', { name: 'Afficher la barre Socrate' });
+  const hide = async () => {
+    await control(page, 'more').click();
+    await control(page, 'hide').click();
+    await toolbar(page).waitFor({ state: 'hidden' });
+    await tab.waitFor();
+  };
+  try {
+    await barSettled(page);
+    const home = await barBox(page);
+    await hide();
+    assert.ok(await tab.evaluate((el) => el === document.activeElement), 'le repère reçoit le focus');
+    let t = (await tab.boundingBox())!;
+    assert.ok(t.width <= 24 && t.x + t.width === 1280 && inView(t, 1280, 720), `au bord droit ${JSON.stringify(t)}`);
+    await shot(page, 'barre-masquee');
+    await page.reload();
+    await tab.waitFor();
+    assert.equal(await toolbar(page).isVisible(), false, 'masquée après rechargement');
+    await page.setViewportSize({ width: 320, height: 480 });
+    assert.ok(inView((await tab.boundingBox())!, 320, 480), 'repère dans une petite fenêtre');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await tab.click();
+    await barSettled(page);
+    assert.deepEqual(await barBox(page), home, 'barre retrouvée');
+    assert.equal(await tab.count(), 0);
+
+    // Barre à gauche : le repère est de ce côté.
+    await dragBar(page, 'grip', -3000, -200);
+    await hide();
+    t = (await tab.boundingBox())!;
+    assert.equal(t.x, 0, 'repère au bord gauche');
+    await page.keyboard.press('Alt+Shift+S');
+    await toolbar(page).waitFor();
+    assert.ok(await control(page, 'target').evaluate((el) => el === document.activeElement), 'Alt+Maj+S ramène la barre et y place le focus');
+
+    await hide();
+    await page.keyboard.press('c');
+    await page.locator('[data-socrate-action="target"][aria-pressed="true"]').waitFor();
+    const title = (await page.getByRole('heading', { level: 1 }).first().boundingBox())!;
+    await page.mouse.click(title.x + 8, title.y + title.height / 2);
+    await bubble(page).getByTestId('socrate-draft').waitFor();
+    assert.ok(await toolbar(page).isVisible(), 'commenter ramène la barre');
+
+    // Barre posée sur la bulle : elle reste au-dessus, donc atteignable et témoin de la capture suivante.
+    const over = (await bubbleBox(page))!;
+    const g = (await control(page, 'grip').boundingBox())!;
+    await dragBar(page, 'grip', over.x + 20 - g.x, over.y + 20 - g.y);
+    const onTop = await control(page, 'target').evaluate((el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); });
+    assert.ok(onTop, 'barre au-dessus de la bulle');
+    await bubble(page).getByRole('textbox', { name: 'Votre commentaire' }).press('Escape');
+
+    // Correction, barre masquée et partage encore ouvert : la barre revient et l'image est prise.
+    await hide();
+    await page.getByRole('heading', { level: 1 }).first().evaluate((el) => getSelection()!.selectAllChildren(el));
+    await page.mouse.click(title.x + 8, title.y + title.height / 2, { button: 'right' });
+    await control(page, 'correct').click();
+    await bubble(page).locator('[data-testid="socrate-draft"][data-mode="correction"]').waitFor();
+    assert.ok(await toolbar(page).isVisible(), 'corriger ramène la barre');
   } finally { await ctx.context.close(); }
 });
 

@@ -96,6 +96,14 @@ Each submission (comment, reply, state change) is an intention with an idempoten
 - **Back to the app.** "Voir sur la page" closes the view and goes to the recorded page (see [Going back to a target](#going-back-to-a-target)). If the target is not found, Socrate reopens its window through a marked opener, or points at the control that opened it, or says which window to open; its pin returns once the element is displayed.
 - **Keyboard.** `J`/`K` or `↓`/`↑`, `R` to reply, `E` to resolve and move on, `Échap` to close. They follow the C shortcut setting and do nothing while typing; `Échap` always works, and in a field it first leaves the field.
 
+### Moving, folding and hiding the toolbar
+
+The toolbar may cover part of the app under review, so the reviewer can put it out of the way. The choices are kept for the tab's session (`sessionStorage`), like the width and side of the list.
+
+- **Move.** Drag the toolbar from anywhere, buttons included, or focus its handle and use the arrow keys (`Maj` for larger steps). The position is a fraction of the free space, so the toolbar stays on screen after a resize, next to an open list and when folded. Its menu and messages open on the side that has room. While the list covers a narrow page, the toolbar goes back to the bottom band the list keeps for it. "Remettre la barre à sa place" in "Plus d'options" restores the original position.
+- **Fold.** "Réduire la barre" keeps the handle, "Commenter", "Plus d'options" and "Agrandir la barre", in the bottom right corner unless the toolbar was moved. On a narrow screen this entry is in "Plus d'options".
+- **Hide.** "Plus d'options → Masquer la barre" leaves a small tab at the edge of the screen. The tab, `Alt+Maj+S`, the C shortcut and a text correction bring the toolbar back.
+
 ### Own feedback
 
 A reviewer comes back the next day to read the answers to their feedback, often written inside dialogs and drawers. See [ADR 0014](adr/0014-own-feedback.md).
