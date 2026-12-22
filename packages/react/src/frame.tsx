@@ -1,5 +1,5 @@
-import { Component, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
+import { Component, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import { ownReplies, type Manifest, type Revision, type Target, type ThreadWithMessages } from '@socrate/contract';
 import { ReviewClient, SocrateApiError, isStaleTargeted, ownerOf } from './client.ts';
 import type { CaptureStatus, TabCapture } from './capture.ts';
@@ -26,15 +26,33 @@ const LIST_SIDE = {
 } as const;
 /** Vue de traitement : la même iframe, portée à toute la fenêtre au-dessus de la toolbar et de la bulle. */
 const TRIAGE_STYLE = { width: '100vw', maxWidth: 'none', paddingBottom: 0, borderLeft: 'none', borderRight: 'none', boxShadow: 'none', zIndex: 2147483003 } as const;
-const BUBBLE_STYLE = { position: 'fixed', border: '1px solid #e4e4e7', borderRadius: 12, boxShadow: '0 12px 32px -8px rgb(0 0 0 / .2), 0 2px 6px rgb(0 0 0 / .05)', zIndex: 2147483002, background: '#fff', colorScheme: 'light' } as const;
+const BUBBLE_STYLE = { position: 'fixed', border: '1px solid #e4e4e7', borderRadius: 12, boxShadow: '0 12px 32px -8px rgb(0 0 0 / .2), 0 2px 6px rgb(0 0 0 / .05)', zIndex: 2147483001, background: '#fff', colorScheme: 'light' } as const;
 /** Largeur et bord choisis pour la liste, seules préférences gardées pour la session de l'onglet ; aucun texte de brouillon. */
 const WIDTH_KEY = 'socrate-largeur-liste';
 const SIDE_KEY = 'socrate-cote-liste';
-/** Barre réduite à « Commenter » et « Plus d’options », dans le coin : elle ne couvre plus le centre bas de l'application. */
+/** Barre réduite à « Commenter » et « Plus d’options », dans le coin tant qu'elle n'a pas été déplacée : elle ne couvre plus le centre bas de l'application. */
 const FOLD_KEY = 'socrate-barre-reduite';
+const HIDE_KEY = 'socrate-barre-masquee';
+const SPOT_KEY = 'socrate-barre-position';
+/** Place de la barre en fractions de l'espace libre, de 0 (gauche, haut) à 1 (droite, bas) : dans l'écran quelles que soient la fenêtre, la liste et la taille de la barre. */
+type BarSpot = { x: number; y: number };
+const fraction = (n: number) => Math.max(0, Math.min(1, n));
+/** Marge entre la barre et les bords de sa zone. */
+const BAR_EDGE = 16;
+/** En deçà, l'appui reste un clic ; au-delà, il déplace la barre. */
+const DRAG_START = 5;
+/** Largeur de zone sous laquelle la barre entière se limite à l'essentiel. */
+const BAR_FULL = 520;
 const storedWidth = () => { try { return Number(sessionStorage.getItem(WIDTH_KEY)) || LIST_DEFAULT; } catch { return LIST_DEFAULT; } };
 const storedSide = (): ListSide => { try { return sideOf(sessionStorage.getItem(SIDE_KEY)); } catch { return 'right'; } };
-const storedFolded = () => { try { return sessionStorage.getItem(FOLD_KEY) === '1'; } catch { return false; } };
+const storedFlag = (key: string) => { try { return sessionStorage.getItem(key) === '1'; } catch { return false; } };
+const storedSpot = (): BarSpot | null => {
+  try {
+    const [x, y] = sessionStorage.getItem(SPOT_KEY)!.split(' ').map(Number);
+    return Number.isFinite(x) && Number.isFinite(y) ? { x: fraction(x!), y: fraction(y!) } : null;
+  } catch { return null; }
+};
+const store = (key: string, value: string) => { try { sessionStorage.setItem(key, value); } catch { /* stockage indisponible : le choix reste en mémoire */ } };
 const HIDDEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' } as const;
 const INACTIVE: CaptureStatus = { kind: 'inactive', reason: null };
 const noSubscription = () => () => {};
@@ -101,7 +119,7 @@ function useFrameDoc(ref: RefObject<HTMLIFrameElement | null>, title: string): H
 
 /**
  * Racine de Socrate, montée à l'arrivée pour l'identité connectée : un client, une session et une liste de fils partagés par la toolbar, la liste, la bulle et les pastilles.
- * La toolbar reste affichée ; fermer la liste, un fil ou « Tout fermer » ne la masque pas.
+ * La toolbar reste affichée ; fermer la liste, un fil ou « Tout fermer » ne la masque pas. « Masquer la barre » laisse un repère au bord, qui la ramène.
  */
 export default function ReviewFrame({ preview, getIdentityAssertion, navigation, editorial = false, agentLogos, actions }: SocrateReviewProps & { actions: Actions }) {
   const client = useMemo(() => new ReviewClient(preview, getIdentityAssertion), [preview, getIdentityAssertion]);
@@ -133,7 +151,9 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
   const [side, setSide] = useState(storedSide);
   const [resizing, setResizing] = useState(false);
   const [pinsHidden, setPinsHidden] = useState(false);
-  const [folded, setFolded] = useState(storedFolded);
+  const [folded, setFolded] = useState(() => storedFlag(FOLD_KEY));
+  const [hidden, setHidden] = useState(() => storedFlag(HIDE_KEY));
+  const [moved, setMoved] = useState(storedSpot);
   const [bubble, setBubble] = useState<Bubble | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [menu, setMenu] = useState<ContextMenu | null>(null);
@@ -295,6 +315,7 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
   };
 
   const startTargeting = async (retarget = false) => {
+    showBar();
     clearMark();
     setMenu(null);
     setMoreOpen(false);
@@ -311,11 +332,14 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
 
   /** La plage est revalidée après la permission : une sélection changée entre-temps n'est jamais remplacée par une autre. */
   const startCorrection = async (range: Range, frame: HTMLIFrameElement | null) => {
+    showBar();
     clearMark();
     setMenu(null);
     setMoreOpen(false);
     setNote(null);
     if (holdDraft()) return;
+    // Partage ouvert et barre masquée à l'instant : le témoin de fraîcheur n'est dans aucune image déjà émise, le flux repart donc de zéro.
+    if (hidden) captureRef.current?.release(null);
     const c = captureRef.current ?? (await loadCapture());
     if (!c) return;
     if (c.status.kind === 'selecting') c.cancelSelection();
@@ -491,7 +515,8 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
   // Contrôle qui a ouvert le fil affiché (pastille, ligne de la liste) : il reprend le focus à la fermeture, sinon la toolbar.
   const opener = useRef<HTMLElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
-  const focusControl = (action: string) => toolbarRef.current?.querySelector<HTMLElement>(`[data-socrate-action="${action}"]`)?.focus({ preventScroll: true });
+  /** Barre masquée : son repère reçoit le focus à la place de ses contrôles. */
+  const focusControl = (action: string) => (document.querySelector<HTMLElement>('[data-socrate="tab"]') ?? toolbarRef.current?.querySelector<HTMLElement>(`[data-socrate-action="${action}"]`))?.focus({ preventScroll: true });
   /**
    * Masque la bulle sans rien publier : un brouillon reste repris par « Brouillon », un envoi en attente garde sa clé. `discard` : abandon explicite ou brouillon vide.
    * `focus` : geste clavier ou croix, le focus revient au déclencheur ; un clic extérieur le laisse à sa destination dans l'application.
@@ -650,10 +675,63 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
   };
 
   const fold = () => {
-    setMoreOpen(false);
-    setFolded(!folded);
-    try { sessionStorage.setItem(FOLD_KEY, folded ? '' : '1'); } catch { /* stockage indisponible : la taille reste en mémoire */ }
-    focusControl('more');
+    flushSync(() => { setMoreOpen(false); setFolded(!folded); });
+    store(FOLD_KEY, folded ? '' : '1');
+    focusControl(!folded || room >= BAR_FULL ? 'fold' : 'more');
+  };
+  // Rendu immédiat, ici comme pour la réduction et la remise en place : le focus et son infobulle visent la barre là où elle est, et la capture la trouve dans la vue.
+  const keepHidden = (h: boolean) => {
+    if (h) captureRef.current?.cancelSelection();
+    flushSync(() => { setMoreOpen(false); setHidden(h); });
+    store(HIDE_KEY, h ? '1' : '');
+  };
+  /** Commenter ou corriger ramène la barre masquée : elle porte l'annulation du ciblage et le témoin de fraîcheur de la capture. */
+  const showBar = () => { if (hidden) keepHidden(false); };
+
+  const keepSpot = (p: BarSpot | null) => {
+    setMoved(p);
+    store(SPOT_KEY, p ? `${p.x} ${p.y}` : '');
+  };
+  /** Place atteinte depuis `from` après un déplacement en pixels, bornée à la zone de la barre. */
+  const shifted = (from: BarSpot, dx: number, dy: number): BarSpot => {
+    const r = toolbarRef.current!.getBoundingClientRect();
+    const free = (space: number, size: number) => Math.max(1, space - 2 * BAR_EDGE - size);
+    return {
+      x: fraction(from.x + dx / free(document.documentElement.clientWidth - inset - beside, r.width)),
+      y: fraction(from.y + dy / free(innerHeight, r.height)),
+    };
+  };
+  // La barre se saisit partout, boutons compris. Elle ne prend le pointeur qu'une fois le glissement commencé : un simple clic garde son cours, celui qui termine un glissement est ignoré.
+  const dragged = useRef(false);
+  const stopMove = useRef(() => {});
+  const startMove = (e: PointerEvent, control: HTMLElement) => {
+    const bar = toolbarRef.current;
+    if (!bar?.contains(control) || !e.isPrimary) return;
+    stopMove.current();
+    dragged.current = false;
+    if (e.button !== 0 || e.ctrlKey || covered || moreRef.current?.contains(e.target as Node)) return;
+    const move = (m: PointerEvent) => {
+      if (m.pointerId !== e.pointerId) return;
+      // Bouton relâché, même hors de vue (menu natif, fenêtre quittée) : la barre ne reste pas collée au pointeur.
+      if (!m.buttons) return stopMove.current();
+      const dx = m.clientX - e.clientX;
+      const dy = m.clientY - e.clientY;
+      if (!dragged.current) {
+        if (Math.hypot(dx, dy) < DRAG_START) return;
+        dragged.current = true;
+        bar.setPointerCapture(e.pointerId);
+      }
+      keepSpot(shifted(spot, dx, dy));
+    };
+    stopMove.current = () => window.removeEventListener('pointermove', move, true);
+    window.addEventListener('pointermove', move, true);
+  };
+  const onGripKey = (e: ReactKeyboardEvent) => {
+    const step = e.shiftKey ? 64 : 16;
+    const by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!by) return;
+    e.preventDefault();
+    keepSpot(shifted(spot, by[0]!, by[1]!));
   };
 
   /** « Tout fermer » : liste, bulle et menus fermés, partage arrêté ; la toolbar reste. Un envoi en cours ou incertain garde son image et sa clé pour être repris. */
@@ -848,16 +926,19 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
       if (e.code !== 'KeyS' || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      showBar();
       focusControl('target');
     };
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
-  }, []);
+  }, [hidden]);
 
   // Contrôles de l'hôte : le filtre permanent de `index.tsx` intercepte le geste et appelle cette table.
   useLayoutEffect(() => {
     actions.current = (action, control, event) => {
-      if (control.getAttribute('aria-disabled') === 'true') return;
+      if (action === 'press') return control.dataset.socrateAction === 'resize' ? startResize(event as PointerEvent, control) : startMove(event as PointerEvent, control);
+      // `detail` nul : activation au clavier, jamais la fin d'un glissement.
+      if (control.getAttribute('aria-disabled') === 'true' || (dragged.current && (event as MouseEvent).detail && toolbarRef.current?.contains(control))) return;
       if (action === 'target') void startTargeting(control.dataset.retarget === 'true');
       else if (action === 'launcher') { setMoreOpen(false); setAside(null); if (listOpen) abandon(); setListOpen(!listOpen); }
       else if (action === 'own') openTriage(null, control);
@@ -865,10 +946,11 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
       else if (action === 'more') setMoreOpen((o) => !o);
       else if (action === 'close') closeAll();
       else if (action === 'general') { setMoreOpen(false); setAside(null); setListOpen(true); setFocusGeneral((n) => n + 1); }
-      else if (action === 'resize') { if (event.type === 'pointerdown') startResize(event as PointerEvent, control); }
       else if (action === 'side') switchSide();
       else if (action === 'pins') { setMoreOpen(false); setPinsHidden((h) => !h); }
       else if (action === 'fold') fold();
+      else if (action === 'hide' || action === 'show') { keepHidden(action === 'hide'); focusControl('more'); }
+      else if (action === 'home') { flushSync(() => { setMoreOpen(false); keepSpot(null); }); focusControl('more'); }
       else if (action === 'stop') { setMoreOpen(false); captureRef.current?.deactivate(); }
       else if (action === 'correct-selection') { const s = currentSelection(); if (s) void startCorrection(s.range.cloneRange(), s.frame); }
       else if (action === 'correct' && menu?.kind === 'correction') void startCorrection(menu.range, menu.frame);
@@ -927,13 +1009,15 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
     return () => ro.disconnect();
   }, [showBubble, bubbleDoc]);
 
-  // Menu aligné à droite de la toolbar, décalé quand une toolbar étroite le ferait sortir de la fenêtre.
+  // Menu aligné à droite de la toolbar, décalé quand il sortirait de la fenêtre à gauche, et borné à la place libre de son côté.
   const moreRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const m = moreRef.current;
     if (!m) return;
     m.style.right = '0';
     m.style.right = `${Math.min(0, m.getBoundingClientRect().left - 8)}px`;
+    const bar = toolbarRef.current!.getBoundingClientRect();
+    m.style.maxHeight = `${(below ? innerHeight - bar.bottom : bar.top) - 16}px`;
   });
   const listRef = useRef<HTMLIFrameElement>(null);
   const listDoc = useFrameDoc(listRef, 'Revue Socrate');
@@ -980,7 +1064,18 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
   const shownNote = note ?? (bubble?.kind === 'draft' ? null : capture?.invalidatedNotice ?? captureNote) ?? (status?.kind === 'error' ? status.text : null);
   // Toolbar et message centrés sur la place laissée par la liste ouverte en écran large ; libellés retirés quand cette place se réduit.
   const room = innerWidth - (wide ? listWidth : 0);
-  const center = inset + room / 2;
+  /** Largeur prise à droite de la zone de la barre. */
+  const beside = innerWidth - inset - room;
+  // Liste couvrant la page : la barre revient dans la bande basse que le panneau lui réserve.
+  const covered = listOpen && !wide;
+  const home: BarSpot = { x: folded ? 1 : 0.5, y: 1 };
+  const spot = covered || !moved ? home : moved;
+  /** Barre dans la moitié haute : menu et message s'ouvrent dessous. */
+  const below = spot.y < 0.5;
+  const foldLabel = folded ? 'Agrandir la barre' : 'Réduire la barre';
+  // Barre entière sur un écran étroit : pas la place d'un bouton de plus, l'entrée passe dans le menu.
+  const foldInBar = folded || room >= BAR_FULL;
+  const barStyle = { '--l': `${inset}px`, '--r': `${beside}px`, '--x': spot.x, '--y': spot.y } as CSSProperties;
   const hasSelection = moreOpen && currentSelection() !== null;
   const { draft: written, phase } = targeted.view;
   const replacementChanged = !!written.replacement?.text.trim() && written.replacement.text.trim() !== originalOf(written.replacement.for, revision?.manifest ?? null).trim();
@@ -996,8 +1091,9 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
   return (
     <MentionClient.Provider value={client}>
       <Tip doc={document} />
-      <div ref={toolbarRef} data-socrate="toolbar" role="toolbar" aria-label="Socrate" aria-keyshortcuts="Alt+Shift+S" data-compact={room < 720 || undefined} data-narrow={room < 520 || undefined} data-folded={folded || undefined}
-        style={{ ...(folded ? { right: innerWidth - inset - room + 16 } : { left: center }), maxWidth: room - 16, visibility: triage ? 'hidden' : undefined }}>
+      <div ref={toolbarRef} data-socrate="toolbar" role="toolbar" aria-label="Socrate" aria-keyshortcuts="Alt+Shift+S" data-compact={room < 720 || undefined} data-narrow={room < BAR_FULL || undefined} data-folded={folded || undefined}
+        data-socrate-action="bar" style={{ ...barStyle, maxWidth: room - 16, visibility: triage || hidden ? 'hidden' : undefined }}>
+        {!covered && <button type="button" data-socrate-action="grip" aria-label="Déplacer la barre" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight" data-socrate-tip="Glisser ou flèches pour déplacer la barre" onKeyDown={onGripKey}>{ICON.grip}</button>}
         <button type="button" data-socrate-action="target" data-capture={captureStatus.kind === 'inactive' ? `inactive:${captureStatus.reason ?? ''}` : captureStatus.kind} aria-pressed={selecting}
           aria-label={selecting ? 'Annuler le ciblage' : 'Commenter un élément'} aria-keyshortcuts={shortcut ? 'C' : undefined} data-socrate-tip={targetTip}>
           {ICON.comment}<span data-label>Commenter</span>
@@ -1016,28 +1112,33 @@ export default function ReviewFrame({ preview, getIdentityAssertion, navigation,
         )}
         </>}
         <button type="button" data-socrate-action="more" aria-expanded={moreOpen} aria-haspopup="menu" aria-label="Plus d’options" data-socrate-tip="Plus d’options">{ICON.more}</button>
+        {!folded && <span data-sep aria-hidden="true" />}
+        {foldInBar && <button type="button" data-socrate-action="fold" aria-label={foldLabel} data-socrate-tip={foldLabel}>{folded ? ICON.unfold : ICON.fold}</button>}
         {!folded && <>
-        <span data-sep aria-hidden="true" />
         <button type="button" data-socrate-action="close" aria-label="Tout fermer et arrêter le partage" data-socrate-tip="Tout fermer et arrêter le partage">{ICON.close}</button>
         </>}
         {moreOpen && (
-          <div ref={moreRef} data-socrate="menu" role="menu" aria-label="Options Socrate" style={{ position: 'absolute', right: 0, bottom: 56 }}>
+          <div ref={moreRef} data-socrate="menu" role="menu" aria-label="Options Socrate" style={{ position: 'absolute', right: 0, [below ? 'top' : 'bottom']: 56, boxSizing: 'border-box', overflow: 'auto' }}>
             <button type="button" role="menuitem" data-socrate-action="general">Commentaire général</button>
             <button type="button" role="menuitem" data-socrate-action="correct-selection" aria-disabled={!hasSelection} aria-describedby={hasSelection ? undefined : 'socrate-correct-why'}>
               <span>Proposer une correction{!hasSelection && <small id="socrate-correct-why">Sélectionnez d’abord un texte de la page</small>}</span>
             </button>
             <button type="button" role="menuitem" data-socrate-action="pins">{pinsHidden ? 'Afficher les pastilles' : 'Masquer les pastilles'}</button>
             <button type="button" role="menuitemcheckbox" aria-checked={shortcut} data-socrate-action="shortcut">Raccourci C pour commenter</button>
-            <button type="button" role="menuitem" data-socrate-action="fold">{folded ? 'Agrandir la barre' : 'Réduire la barre dans le coin'}</button>
             {wide && <button type="button" role="menuitem" data-socrate-action="side">{side === 'left' ? 'Ancrer la liste à droite' : 'Ancrer la liste à gauche'}</button>}
             <button type="button" role="menuitem" data-socrate-action="agents">Connecter un agent</button>
             {sharing && <button type="button" role="menuitem" data-socrate-action="stop">Arrêter le partage</button>}
+            <hr />
+            {!foldInBar && <button type="button" role="menuitem" data-socrate-action="fold">{foldLabel}</button>}
+            <button type="button" role="menuitem" data-socrate-action="hide">Masquer la barre</button>
+            {moved && <button type="button" role="menuitem" data-socrate-action="home">Remettre la barre à sa place</button>}
           </div>
         )}
-        <span role="status" aria-live="polite" style={HIDDEN}>{announce}</span>
       </div>
+      <span data-socrate="status" role="status" aria-live="polite" style={HIDDEN}>{announce}</span>
+      {hidden && !triage && <button type="button" data-socrate="tab" data-socrate-action="show" data-left={spot.x < 0.5 || undefined} aria-label="Afficher la barre Socrate" data-socrate-tip="Afficher la barre Socrate" style={barStyle}>{ICON.comment}</button>}
       {shownNote && (
-        <p data-socrate="note" role="status" data-testid="socrate-note" style={{ left: center, maxWidth: Math.min(380, room - 16) }}>
+        <p data-socrate="note" role="status" data-testid="socrate-note" data-below={below || undefined} style={{ ...barStyle, maxWidth: Math.min(380, room - 16) }}>
           <span>{shownNote}</span>
           {(captureNote || capture?.invalidatedNotice) && !note && <button type="button" data-socrate-action="target">Réessayer</button>}
           {status?.kind === 'error' && status.retry && shownNote === status.text && <button type="button" data-socrate-action="reload">Réessayer</button>}
